@@ -17,4 +17,4 @@ export const PHOTO_SLOTS: PhotoSlotConfig[] = [
 ];
 
 // Retention rule: delete local Blob after confirmed server receipt if false
-export const RETAIN_LOCAL_PHOTOS_AFTER_RECEIPT = false;
+export const RETAIN_LOCAL_PHOTOS_AFTER_RECEIPT = true;

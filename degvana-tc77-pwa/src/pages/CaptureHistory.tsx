@@ -1,14 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { deleteCaptureRecord, getAllCaptures } from '../services/localDatabase';
+import {
+  clearAllCaptures,
+  deleteCaptureRecord,
+  getAllCaptures,
+  getPhotoBlob,
+} from '../services/localDatabase';
 import { getSimulatedFailureRate, setSimulatedFailureRate } from '../services/shanApi.mock';
 import { syncAllPending, syncCapture } from '../services/syncService';
 import type { CaptureRecord } from '../types';
+
+interface PreviewState {
+  url: string;
+  label: string;
+  fileName: string;
+}
 
 export const CaptureHistory: React.FC = () => {
   const [records, setRecords] = useState<CaptureRecord[]>([]);
   const [expandedBarcodes, setExpandedBarcodes] = useState<Record<string, boolean>>({});
   const [syncing, setSyncing] = useState(false);
   const [failRate, setFailRate] = useState(getSimulatedFailureRate());
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [previewError, setPreviewError] = useState('');
 
   const loadRecords = async () => {
     const all = await getAllCaptures();
@@ -18,6 +31,42 @@ export const CaptureHistory: React.FC = () => {
   useEffect(() => {
     void loadRecords();
   }, []);
+
+  // Clean up object URL when modal closes or component unmounts
+  useEffect(() => {
+    return () => {
+      if (preview?.url) {
+        URL.revokeObjectURL(preview.url);
+      }
+    };
+  }, [preview]);
+
+  const openPhotoPreview = async (
+    barcode: string,
+    slotId: string,
+    label: string,
+    fileName: string
+  ) => {
+    setPreviewError('');
+    try {
+      const stored = await getPhotoBlob(barcode, slotId);
+      if (!stored) {
+        setPreviewError(`Local image for ${label} is no longer on this device.`);
+        return;
+      }
+      const url = URL.createObjectURL(stored.blob);
+      setPreview({ url, label, fileName });
+    } catch {
+      setPreviewError('Could not load image from local storage.');
+    }
+  };
+
+  const closePhotoPreview = () => {
+    if (preview?.url) {
+      URL.revokeObjectURL(preview.url);
+    }
+    setPreview(null);
+  };
 
   const toggleExpand = (barcode: string) => {
     setExpandedBarcodes((prev) => ({ ...prev, [barcode]: !prev[barcode] }));
@@ -42,6 +91,18 @@ export const CaptureHistory: React.FC = () => {
     setSyncing(false);
   };
 
+  const handleDeleteRecord = async (barcode: string) => {
+    if (!window.confirm(`Delete record for barcode ${barcode}?`)) return;
+    await deleteCaptureRecord(barcode);
+    setRecords((prev) => prev.filter((r) => r.barcode !== barcode));
+  };
+
+  const handleClearAll = async () => {
+    if (!window.confirm('Delete ALL local capture records from this device?')) return;
+    await clearAllCaptures();
+    setRecords([]);
+  };
+
   const handleFailRateChange = (val: number) => {
     setFailRate(val);
     setSimulatedFailureRate(val);
@@ -52,18 +113,6 @@ export const CaptureHistory: React.FC = () => {
   ).length;
   const needsAttentionCount = records.length - fullySyncedCount;
 
-  const handleDeleteRecord = async (barcode: string) => {
-    if (!window.confirm(`Delete record for barcode ${barcode}?`)) return;
-    await deleteCaptureRecord(barcode);
-    setRecords((prev) => prev.filter((r) => r.barcode !== barcode));
-  };
-
-  // const handleClearAll = async () => {
-  //   if (!window.confirm('Delete ALL local capture records from this device?')) return;
-  //   await clearAllCaptures();
-  //   setRecords([]);
-  // };
-
   return (
     <div className="stack">
       <div className="card stack">
@@ -73,34 +122,25 @@ export const CaptureHistory: React.FC = () => {
             <p className="muted">All captured products and per-photo sync status.</p>
           </div>
 
-          <button
-            type="button"
-            className="btn primary small"
-            onClick={() => void handleSyncAll()}
-            disabled={syncing || needsAttentionCount === 0}
-          >
-            {syncing ? 'Syncing...' : 'Sync / Retry All'}
-          </button>
+          <div className="row gap">
+            <button
+              type="button"
+              className="btn secondary small"
+              onClick={() => void handleClearAll()}
+              disabled={syncing || records.length === 0}
+            >
+              Clear All
+            </button>
+            <button
+              type="button"
+              className="btn primary small"
+              onClick={() => void handleSyncAll()}
+              disabled={syncing || needsAttentionCount === 0}
+            >
+              {syncing ? 'Syncing...' : 'Sync / Retry All'}
+            </button>
+          </div>
         </div>
-
-        {/* <div className="row gap">
-          <button
-            type="button"
-            className="btn secondary small"
-            onClick={() => void handleClearAll()}
-            disabled={syncing || records.length === 0}
-          >
-            Clear All
-          </button>
-          <button
-            type="button"
-            className="btn primary small"
-            onClick={() => void handleSyncAll()}
-            disabled={syncing || needsAttentionCount === 0}
-          >
-            {syncing ? 'Syncing...' : 'Sync / Retry All'}
-          </button>
-        </div> */}
 
         <div className="summary-strip">
           <div className="stat-box">
@@ -132,6 +172,8 @@ export const CaptureHistory: React.FC = () => {
             </select>
           </label>
         </div>
+
+        {previewError && <div className="alert error">{previewError}</div>}
       </div>
 
       {records.length === 0 ? (
@@ -161,8 +203,9 @@ export const CaptureHistory: React.FC = () => {
                 </div>
 
                 <span
-                  className={`pill ${isComplete ? 'confirmed' : failedCount > 0 ? 'failed' : 'pending'
-                    }`}
+                  className={`pill ${
+                    isComplete ? 'confirmed' : failedCount > 0 ? 'failed' : 'pending'
+                  }`}
                 >
                   {isComplete
                     ? 'SYNCED (6/6)'
@@ -180,22 +223,23 @@ export const CaptureHistory: React.FC = () => {
               </div>
 
               <div className="row between wrap gap">
-                <button
-                  type="button"
-                  className="btn secondary small"
-                  onClick={() => toggleExpand(rec.barcode)}
-                >
-                  {isExpanded ? 'Hide Photo Details' : `Show Photo Details (${photos.length})`}
-                </button>
-
-                <button
-                  type="button"
-                  className="btn secondary small"
-                  onClick={() => void handleDeleteRecord(rec.barcode)}
-                  disabled={syncing}
-                >
-                  Delete
-                </button>
+                <div className="row gap">
+                  <button
+                    type="button"
+                    className="btn secondary small"
+                    onClick={() => toggleExpand(rec.barcode)}
+                  >
+                    {isExpanded ? 'Hide Photo Details' : `Show Photo Details (${photos.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn secondary small"
+                    onClick={() => void handleDeleteRecord(rec.barcode)}
+                    disabled={syncing}
+                  >
+                    Delete
+                  </button>
+                </div>
 
                 {!isComplete && (
                   <button
@@ -226,7 +270,21 @@ export const CaptureHistory: React.FC = () => {
                           </div>
                         )}
                       </div>
-                      <span className={`pill ${p.status}`}>{p.status.toUpperCase()}</span>
+
+                      <div className="row gap">
+                        {!p.localBlobDeleted && (
+                          <button
+                            type="button"
+                            className="btn secondary small"
+                            onClick={() =>
+                              void openPhotoPreview(rec.barcode, p.slotId, p.label, p.fileName)
+                            }
+                          >
+                            View
+                          </button>
+                        )}
+                        <span className={`pill ${p.status}`}>{p.status.toUpperCase()}</span>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -234,6 +292,23 @@ export const CaptureHistory: React.FC = () => {
             </div>
           );
         })
+      )}
+
+      {preview && (
+        <div className="modal-backdrop" onClick={closePhotoPreview}>
+          <div className="modal-content card stack" onClick={(e) => e.stopPropagation()}>
+            <div className="row between gap">
+              <div>
+                <strong>{preview.label}</strong>
+                <div className="muted small-text">{preview.fileName}</div>
+              </div>
+              <button type="button" className="btn secondary small" onClick={closePhotoPreview}>
+                Close
+              </button>
+            </div>
+            <img src={preview.url} alt={preview.label} className="modal-image" />
+          </div>
+        </div>
       )}
     </div>
   );
