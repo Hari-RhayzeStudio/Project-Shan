@@ -33,6 +33,14 @@ const MOCK_PRODUCT_CATALOG: Record<string, ProductCatalogItem> = {
     variant: 'Inspection Unit',
     size: 'Medium',
   },
+  'TC77-TEST-002': {
+    barcode: 'TC77-TEST-002',
+    brand: 'ZebraDemo',
+    sku: 'DGV-9999',
+    category: 'Test',
+    variant: 'Inspection Unit',
+    size: 'Large',
+  },
 };
 
 export interface BarcodeValidationResult {
