@@ -27,7 +27,7 @@ export const Login: React.FC<LoginProps> = ({ onLogin }) => {
   return (
     <div className="card">
       <h2>Operator Login</h2>
-      <p className="muted">Assignment 001 — Zebra TC77 Capture PWA</p>
+      <p className="muted">Zebra TC77 Capture PWA</p>
 
       <form onSubmit={handleSubmit} className="stack">
         <label className="field">
