@@ -1,12 +1,13 @@
 export type PhotoUploadStatus = 'pending' | 'uploading' | 'confirmed' | 'failed';
 
-export interface ProductCatalogItem {
+export interface CatalogEntry {
   barcode: string;
-  brand: string;
-  sku: string;
-  category: string;
-  variant: string;
-  size: string;
+  name: string;
+  description: string;
+}
+
+export interface ProductCatalogItem extends CatalogEntry {
+  netWt: string;
 }
 
 export interface PhotoSlotState {
@@ -25,11 +26,9 @@ export interface PhotoSlotState {
 export interface CaptureRecord {
   barcode: string; // Primary key for local duplicate detection
   operatorId: string;
-  brand: string;
-  sku: string;
-  category: string;
-  variant: string;
-  size: string;
+  name: string;
+  description: string;
+  netWt: string;
   createdAt: string;
   photos: Record<string, PhotoSlotState>; // Keyed by slotId
 }

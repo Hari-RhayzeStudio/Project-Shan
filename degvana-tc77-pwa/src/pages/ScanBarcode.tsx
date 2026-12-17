@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { lookupLocalCatalog, validateBarcode } from '../services/barcodeService';
 import { getCaptureByBarcode } from '../services/localDatabase';
-import type { CaptureRecord, ProductCatalogItem } from '../types';
+import type { CaptureRecord, CatalogEntry, ProductCatalogItem } from '../types';
 
 interface ScanBarcodeProps {
   onProceedToCapture: (product: ProductCatalogItem) => void;
@@ -13,34 +13,44 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
   onViewHistory,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
+  const netWtRef = useRef<HTMLInputElement>(null);
+
   const [rawBarcode, setRawBarcode] = useState('');
   const [error, setError] = useState('');
   const [duplicateRecord, setDuplicateRecord] = useState<CaptureRecord | null>(null);
 
-  const [foundProduct, setFoundProduct] = useState<ProductCatalogItem | null>(null);
+  const [foundProduct, setFoundProduct] = useState<CatalogEntry | null>(null);
   const [unlistedBarcode, setUnlistedBarcode] = useState<string | null>(null);
 
-  // Manual entry fields (all required)
-  const [brand, setBrand] = useState('');
-  const [sku, setSku] = useState('');
-  const [category, setCategory] = useState('');
-  const [variant, setVariant] = useState('');
-  const [size, setSize] = useState('');
+  // Mandatory Net Wt. (for both found and unlisted products)
+  const [netWtValue, setNetWtValue] = useState('');
+  const [netWtUnit, setNetWtUnit] = useState<'g' | 'kg'>('g');
+
+  const parsedNetWt = Number(netWtValue);
+  const isNetWtValid =
+    netWtValue.trim() !== '' && Number.isFinite(parsedNetWt) && parsedNetWt > 0;
+
+  // Manual entry field (when not found in catalog)
+  const [manualDescription, setManualDescription] = useState('');
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    if (foundProduct) {
+      netWtRef.current?.focus();
+    }
+  }, [foundProduct]);
 
   const resetLookupState = (clearInput = false) => {
     setError('');
     setDuplicateRecord(null);
     setFoundProduct(null);
     setUnlistedBarcode(null);
-    setBrand('');
-    setSku('');
-    setCategory('');
-    setVariant('');
-    setSize('');
+    setNetWtValue('');
+    setNetWtUnit('g');
+    setManualDescription('');
     if (clearInput) {
       setRawBarcode('');
       inputRef.current?.focus();
@@ -56,7 +66,6 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
       return;
     }
 
-    // Keep the normalized barcode visible in the search input box
     setRawBarcode(validation.normalized);
 
     try {
@@ -84,28 +93,36 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
     }
   };
 
+  const handleFoundProductSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!foundProduct) return;
+
+    if (!isNetWtValid) {
+      setError('Enter a valid numeric Net Wt. greater than 0.');
+      netWtRef.current?.focus();
+      return;
+    }
+
+    onProceedToCapture({
+      ...foundProduct,
+      netWt: `${netWtValue.trim()}${netWtUnit}`,
+    });
+  };
+
   const handleManualProductSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!unlistedBarcode) return;
 
-    if (
-      !brand.trim() ||
-      !sku.trim() ||
-      !category.trim() ||
-      !variant.trim() ||
-      !size.trim()
-    ) {
-      setError('All product fields (Barcode, Brand, SKU, Category, Variant, Size) are required.');
+    if (!manualDescription.trim() || !isNetWtValid) {
+      setError('Barcode, Name, Description, and a valid numeric Net Wt. are mandatory.');
       return;
     }
 
     onProceedToCapture({
       barcode: unlistedBarcode,
-      brand: brand.trim(),
-      sku: sku.trim(),
-      category: category.trim(),
-      variant: variant.trim(),
-      size: size.trim(),
+      name: 'Shan',
+      description: manualDescription.trim(),
+      netWt: `${netWtValue.trim()}${netWtUnit}`,
     });
   };
 
@@ -118,7 +135,7 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
         <h2>Scan or Enter Barcode</h2>
         <p className="muted">
           Use the TC77 hardware scanner (DataWedge) or type a barcode string manually (e.g.{' '}
-          <code>8901234567890</code>).
+          <code>788821069016</code>).
         </p>
 
         <div className="stack">
@@ -170,11 +187,10 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
           </div>
 
           <div className="details-grid">
-            <div><span className="muted">Brand:</span> {duplicateRecord.brand}</div>
-            <div><span className="muted">SKU:</span> {duplicateRecord.sku}</div>
-            <div><span className="muted">Category:</span> {duplicateRecord.category}</div>
-            <div><span className="muted">Variant:</span> {duplicateRecord.variant}</div>
-            <div><span className="muted">Size:</span> {duplicateRecord.size}</div>
+            <div><span className="muted">Barcode:</span> <code>{duplicateRecord.barcode}</code></div>
+            <div><span className="muted">Name:</span> {duplicateRecord.name}</div>
+            <div><span className="muted">Description:</span> {duplicateRecord.description}</div>
+            <div><span className="muted">Net Wt.:</span> {duplicateRecord.netWt}</div>
             <div>
               <span className="muted">Sync:</span> {getConfirmedCount(duplicateRecord)} / 6 confirmed
             </div>
@@ -192,7 +208,7 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
       )}
 
       {foundProduct && (
-        <div className="card stack">
+        <form onSubmit={handleFoundProductSubmit} className="card stack">
           <div className="row between">
             <h3>Product Found</h3>
             <span className="pill confirmed">IN CATALOG</span>
@@ -200,26 +216,51 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
 
           <div className="details-grid">
             <div><span className="muted">Barcode:</span> <code>{foundProduct.barcode}</code></div>
-            <div><span className="muted">Brand:</span> <strong>{foundProduct.brand}</strong></div>
-            <div><span className="muted">SKU:</span> {foundProduct.sku}</div>
-            <div><span className="muted">Category:</span> {foundProduct.category}</div>
-            <div><span className="muted">Variant:</span> {foundProduct.variant}</div>
-            <div><span className="muted">Size:</span> {foundProduct.size}</div>
+            <div><span className="muted">Name:</span> <strong>{foundProduct.name}</strong></div>
+            <div><span className="muted">Description:</span> <strong>{foundProduct.description}</strong></div>
           </div>
+
+          <label className="field">
+            <span>Net Weight</span>
+            <div className="net-wt-group">
+              <input
+                ref={netWtRef}
+                type="number"
+                inputMode="decimal"
+                min="0.01"
+                step="any"
+                placeholder="Enter weight (e.g. 50)"
+                value={netWtValue}
+                onChange={(e) => {
+                  setNetWtValue(e.target.value);
+                  if (error) setError('');
+                }}
+                required
+              />
+              <select
+                aria-label="Net weight unit"
+                value={netWtUnit}
+                onChange={(e) => setNetWtUnit(e.target.value as 'g' | 'kg')}
+              >
+                <option value="g">g</option>
+                <option value="kg">kg</option>
+              </select>
+            </div>
+          </label>
 
           <div className="row gap">
             <button type="button" className="btn secondary" onClick={() => resetLookupState(true)}>
               Scan Another
             </button>
             <button
-              type="button"
+              type="submit"
               className="btn primary"
-              onClick={() => onProceedToCapture(foundProduct)}
+              disabled={!isNetWtValid}
             >
               Capture 6 Photos
             </button>
           </div>
-        </div>
+        </form>
       )}
 
       {unlistedBarcode && (
@@ -231,63 +272,51 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
 
           <form onSubmit={handleManualProductSubmit} className="stack">
             <label className="field">
-              <span>Barcode *</span>
+              <span>Barcode</span>
               <input type="text" value={unlistedBarcode} readOnly />
             </label>
 
             <label className="field">
-              <span>Brand *</span>
+              <span>Name</span>
+              <input type="text" value="Shan" readOnly />
+            </label>
+
+            <label className="field">
+              <span>Description</span>
               <input
                 type="text"
-                placeholder="e.g. Degvana"
-                value={brand}
-                onChange={(e) => setBrand(e.target.value)}
+                placeholder="e.g. DAAL MASALA"
+                value={manualDescription}
+                onChange={(e) => setManualDescription(e.target.value)}
                 required
               />
             </label>
 
             <label className="field">
-              <span>SKU *</span>
-              <input
-                type="text"
-                placeholder="e.g. DGV-3005"
-                value={sku}
-                onChange={(e) => setSku(e.target.value)}
-                required
-              />
-            </label>
-
-            <label className="field">
-              <span>Category *</span>
-              <input
-                type="text"
-                placeholder="e.g. Hydraulics"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                required
-              />
-            </label>
-
-            <label className="field">
-              <span>Variant *</span>
-              <input
-                type="text"
-                placeholder="e.g. Pump B2"
-                value={variant}
-                onChange={(e) => setVariant(e.target.value)}
-                required
-              />
-            </label>
-
-            <label className="field">
-              <span>Size *</span>
-              <input
-                type="text"
-                placeholder="e.g. 25mm / Large"
-                value={size}
-                onChange={(e) => setSize(e.target.value)}
-                required
-              />
+              <span>Net Weight</span>
+              <div className="net-wt-group">
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min="0.01"
+                  step="any"
+                  placeholder="Enter weight (e.g. 50)"
+                  value={netWtValue}
+                  onChange={(e) => {
+                    setNetWtValue(e.target.value);
+                    if (error) setError('');
+                  }}
+                  required
+                />
+                <select
+                  aria-label="Net weight unit"
+                  value={netWtUnit}
+                  onChange={(e) => setNetWtUnit(e.target.value as 'g' | 'kg')}
+                >
+                  <option value="g">g</option>
+                  <option value="kg">kg</option>
+                </select>
+              </div>
             </label>
 
             <div className="row gap">
@@ -298,7 +327,11 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
               >
                 Cancel
               </button>
-              <button type="submit" className="btn primary">
+              <button
+                type="submit"
+                className="btn primary"
+                disabled={!manualDescription.trim() || !isNetWtValid}
+              >
                 Continue to 6 Photos
               </button>
             </div>

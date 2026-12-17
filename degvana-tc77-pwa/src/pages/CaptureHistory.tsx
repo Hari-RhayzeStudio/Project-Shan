@@ -192,10 +192,10 @@ export const CaptureHistory: React.FC = () => {
               <div className="row between wrap gap">
                 <div>
                   <div className="product-title">
-                    {rec.brand} — {rec.variant} ({rec.size})
+                    {rec.name} — {rec.description}
                   </div>
                   <div className="muted small-text">
-                    Barcode: <code>{rec.barcode}</code> • SKU: {rec.sku} • Category: {rec.category}
+                    Barcode: <code>{rec.barcode}</code> • Net Wt.: <strong>{rec.netWt}</strong>
                   </div>
                   <div className="muted small-text">
                     Operator: {rec.operatorId} • {new Date(rec.createdAt).toLocaleString()}
@@ -203,9 +203,8 @@ export const CaptureHistory: React.FC = () => {
                 </div>
 
                 <span
-                  className={`pill ${
-                    isComplete ? 'confirmed' : failedCount > 0 ? 'failed' : 'pending'
-                  }`}
+                  className={`pill ${isComplete ? 'confirmed' : failedCount > 0 ? 'failed' : 'pending'
+                    }`}
                 >
                   {isComplete
                     ? 'SYNCED (6/6)'

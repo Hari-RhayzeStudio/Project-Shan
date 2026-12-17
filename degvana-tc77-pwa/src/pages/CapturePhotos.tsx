@@ -71,8 +71,8 @@ export const CapturePhotos: React.FC<CapturePhotosProps> = ({
       for (const slot of PHOTO_SLOTS) {
         const item = captured[slot.slotId];
         const standardizedFileName = buildPhotoFileName(
-          product.brand,
-          product.variant,
+          product.name,
+          product.description,
           slot.fileKey,
           item.file.name,
           item.file.type || 'image/jpeg'
@@ -102,11 +102,9 @@ export const CapturePhotos: React.FC<CapturePhotosProps> = ({
       const record: CaptureRecord = {
         barcode: product.barcode,
         operatorId,
-        brand: product.brand,
-        sku: product.sku,
-        category: product.category,
-        variant: product.variant,
-        size: product.size,
+        name: product.name,
+        description: product.description,
+        netWt: product.netWt,
         createdAt: now,
         photos: photosMeta,
       };
@@ -126,7 +124,8 @@ export const CapturePhotos: React.FC<CapturePhotosProps> = ({
         <div>
           <h2>Capture 6 Original Photos</h2>
           <div className="muted">
-            <strong>{product.brand} — {product.variant}</strong> ({product.size}) • SKU: {product.sku} • <code>{product.barcode}</code>
+            <strong>{product.name} — {product.description}</strong> • Net Wt.: {product.netWt} •{' '}
+            <code>{product.barcode}</code>
           </div>
         </div>
         <span className="badge">
@@ -141,8 +140,8 @@ export const CapturePhotos: React.FC<CapturePhotosProps> = ({
           const item = captured[slot.slotId];
           const previewFileName = item
             ? buildPhotoFileName(
-                product.brand,
-                product.variant,
+                product.name,
+                product.description,
                 slot.fileKey,
                 item.file.name,
                 item.file.type
