@@ -5,9 +5,17 @@ import {
   getAllCaptures,
   getPhotoBlob,
 } from '../services/localDatabase';
+import {
+  runIntegrityTestSuite,
+  type IntegrityTestResult,
+} from '../services/integrityTestRunner';
+import {
+  buildCaptureManifest,
+  validateCaptureManifestAndFiles,
+} from '../services/manifestService';
 import { getSimulatedFailureRate, setSimulatedFailureRate } from '../services/shanApi.mock';
 import { syncAllPending, syncCapture } from '../services/syncService';
-import type { CaptureRecord } from '../types';
+import type { CaptureRecord, ProductCatalogItem } from '../types';
 
 interface PreviewState {
   url: string;
@@ -15,13 +23,24 @@ interface PreviewState {
   fileName: string;
 }
 
-export const CaptureHistory: React.FC = () => {
+interface ManifestModalState {
+  json: string;
+  valid: boolean;
+  errors: string[];
+}
+
+interface CaptureHistoryProps {
+  onResumeDraft: (product: ProductCatalogItem) => void;
+}
+
+export const CaptureHistory: React.FC<CaptureHistoryProps> = ({ onResumeDraft }) => {
   const [records, setRecords] = useState<CaptureRecord[]>([]);
   const [expandedBarcodes, setExpandedBarcodes] = useState<Record<string, boolean>>({});
   const [syncing, setSyncing] = useState(false);
   const [failRate, setFailRate] = useState(getSimulatedFailureRate());
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [previewError, setPreviewError] = useState('');
+  const [manifestModal, setManifestModal] = useState<ManifestModalState | null>(null);
 
   const loadRecords = async () => {
     const all = await getAllCaptures();
@@ -32,7 +51,6 @@ export const CaptureHistory: React.FC = () => {
     void loadRecords();
   }, []);
 
-  // Clean up object URL when modal closes or component unmounts
   useEffect(() => {
     return () => {
       if (preview?.url) {
@@ -68,6 +86,35 @@ export const CaptureHistory: React.FC = () => {
     setPreview(null);
   };
 
+  const [testResults, setTestResults] = useState<{
+    barcode: string;
+    items: IntegrityTestResult[];
+  } | null>(null);
+
+  const handleRunIntegrityTests = async (rec: CaptureRecord) => {
+    const items = await runIntegrityTestSuite(rec);
+    setTestResults({ barcode: rec.barcode, items });
+  };
+
+  const handleViewManifest = async (rec: CaptureRecord) => {
+    const manifest = rec.manifest ?? buildCaptureManifest(rec);
+    const fileParts = new Map<string, Blob>();
+
+    for (const photo of Object.values(rec.photos)) {
+      const stored = await getPhotoBlob(rec.barcode, photo.slotId);
+      if (stored) {
+        fileParts.set(photo.photoId, stored.blob);
+      }
+    }
+
+    const result = await validateCaptureManifestAndFiles(manifest, fileParts);
+    setManifestModal({
+      json: JSON.stringify(manifest, null, 2),
+      valid: result.valid,
+      errors: result.errors,
+    });
+  };
+
   const toggleExpand = (barcode: string) => {
     setExpandedBarcodes((prev) => ({ ...prev, [barcode]: !prev[barcode] }));
   };
@@ -80,8 +127,12 @@ export const CaptureHistory: React.FC = () => {
 
   const handleRetryRecord = async (barcode: string) => {
     setSyncing(true);
-    await syncCapture(barcode, handleProgress);
-    setSyncing(false);
+    try {
+      await syncCapture(barcode, handleProgress);
+      await loadRecords();
+    } finally {
+      setSyncing(false);
+    }
   };
 
   const handleSyncAll = async () => {
@@ -108,8 +159,11 @@ export const CaptureHistory: React.FC = () => {
     setSimulatedFailureRate(val);
   };
 
-  const fullySyncedCount = records.filter((r) =>
-    Object.values(r.photos).every((p) => p.status === 'confirmed')
+  const fullySyncedCount = records.filter(
+    (r) =>
+      !r.isDraft &&
+      Object.values(r.photos).length === 6 &&
+      Object.values(r.photos).every((p) => p.status === 'confirmed')
   ).length;
   const needsAttentionCount = records.length - fullySyncedCount;
 
@@ -181,11 +235,18 @@ export const CaptureHistory: React.FC = () => {
       ) : (
         records.map((rec) => {
           const photos = Object.values(rec.photos);
+          const isDraft = !!rec.isDraft;
           const confirmedCount = photos.filter((p) => p.status === 'confirmed').length;
           const failedCount = photos.filter((p) => p.status === 'failed').length;
-          const isComplete = confirmedCount === photos.length;
-          const isExpanded = !!expandedBarcodes[rec.barcode];
-          const progressPct = Math.round((confirmedCount / photos.length) * 100);
+          const isComplete =
+            !isDraft &&
+            (rec.submissionStatus === 'ACKNOWLEDGED' ||
+              (photos.length === 6 && confirmedCount === 6)); const isExpanded = !!expandedBarcodes[rec.barcode];
+          const progressPct = isDraft
+            ? Math.round((photos.length / 6) * 100)
+            : photos.length > 0
+              ? Math.round((confirmedCount / photos.length) * 100)
+              : 0;
 
           return (
             <div key={rec.barcode} className="card history-card stack">
@@ -200,17 +261,34 @@ export const CaptureHistory: React.FC = () => {
                   <div className="muted small-text">
                     Operator: {rec.operatorId} • {new Date(rec.createdAt).toLocaleString()}
                   </div>
+                  {rec.receiptId && (
+                    <div className="muted small-text">
+                      Capture Receipt: <code>{rec.receiptId}</code> •{' '}
+                      {rec.acknowledgedAt ? new Date(rec.acknowledgedAt).toLocaleString() : ''}
+                    </div>
+                  )}
+                  {rec.submissionError && (
+                    <div className="error-text small-text">{rec.submissionError}</div>
+                  )}
                 </div>
 
                 <span
-                  className={`pill ${isComplete ? 'confirmed' : failedCount > 0 ? 'failed' : 'pending'
+                  className={`pill ${isDraft
+                    ? 'pending'
+                    : isComplete
+                      ? 'confirmed'
+                      : failedCount > 0
+                        ? 'failed'
+                        : 'pending'
                     }`}
                 >
-                  {isComplete
-                    ? 'SYNCED (6/6)'
-                    : failedCount > 0
-                      ? `${failedCount} FAILED`
-                      : `${confirmedCount}/6 SYNCED`}
+                  {isDraft
+                    ? `DRAFT (${photos.length}/6)`
+                    : isComplete
+                      ? 'ACKNOWLEDGED (7/7 PARTS)'
+                      : failedCount > 0 || rec.submissionStatus === 'FAILED'
+                        ? 'SUBMISSION FAILED'
+                        : 'PENDING'}
                 </span>
               </div>
 
@@ -222,13 +300,27 @@ export const CaptureHistory: React.FC = () => {
               </div>
 
               <div className="row between wrap gap">
-                <div className="row gap">
+                <div className="row wrap gap">
                   <button
                     type="button"
                     className="btn secondary small"
                     onClick={() => toggleExpand(rec.barcode)}
                   >
                     {isExpanded ? 'Hide Photo Details' : `Show Photo Details (${photos.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn secondary small"
+                    onClick={() => void handleViewManifest(rec)}
+                  >
+                    Manifest
+                  </button>
+                  <button
+                    type="button"
+                    className="btn secondary small"
+                    onClick={() => void handleRunIntegrityTests(rec)}
+                  >
+                    Test Integrity
                   </button>
                   <button
                     type="button"
@@ -240,15 +332,33 @@ export const CaptureHistory: React.FC = () => {
                   </button>
                 </div>
 
-                {!isComplete && (
+                {isDraft ? (
                   <button
                     type="button"
                     className="btn primary small"
-                    onClick={() => void handleRetryRecord(rec.barcode)}
-                    disabled={syncing}
+                    onClick={() =>
+                      onResumeDraft({
+                        barcode: rec.barcode,
+                        name: rec.name,
+                        description: rec.description,
+                        netWt: rec.netWt,
+                        lookupSource: rec.lookupSource,
+                      })
+                    }
                   >
-                    Retry Failed Photos
+                    Resume Draft
                   </button>
+                ) : (
+                  !isComplete && (
+                    <button
+                      type="button"
+                      className="btn primary small"
+                      onClick={() => void handleRetryRecord(rec.barcode)}
+                      disabled={syncing}
+                    >
+                      Retry Failed Photos
+                    </button>
+                  )
                 )}
               </div>
 
@@ -259,6 +369,15 @@ export const CaptureHistory: React.FC = () => {
                       <div className="photo-info">
                         <strong>{p.label}</strong> — <code>{p.fileName}</code> (
                         {(p.fileSize / 1024).toFixed(0)} KB)
+                        {p.sha256 && (
+                          <div
+                            className="small-text muted"
+                            title={`Photo ID: ${p.photoId}\nSHA-256: ${p.sha256}`}
+                          >
+                            Photo ID: <code>{p.photoId?.slice(0, 8)}</code> • SHA-256:{' '}
+                            <code>{p.sha256.slice(0, 16)}...</code>
+                          </div>
+                        )}
                         {p.errorMessage && (
                           <div className="error-text">{p.errorMessage}</div>
                         )}
@@ -306,6 +425,84 @@ export const CaptureHistory: React.FC = () => {
               </button>
             </div>
             <img src={preview.url} alt={preview.label} className="modal-image" />
+          </div>
+        </div>
+      )}
+
+      {manifestModal && (
+        <div className="modal-backdrop" onClick={() => setManifestModal(null)}>
+          <div className="modal-content card stack" onClick={(e) => e.stopPropagation()}>
+            <div className="row between gap">
+              <div className="row gap">
+                <strong>Capture Manifest (V1)</strong>
+                <span className={`pill ${manifestModal.valid ? 'confirmed' : 'failed'}`}>
+                  {manifestModal.valid ? 'VALID' : 'INVALID'}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn secondary small"
+                onClick={() => setManifestModal(null)}
+              >
+                Close
+              </button>
+            </div>
+
+            {manifestModal.errors.length > 0 && (
+              <div className="alert error">
+                {manifestModal.errors.map((err, i) => (
+                  <div key={i}>{err}</div>
+                ))}
+              </div>
+            )}
+
+            <pre
+              style={{
+                fontSize: '12px',
+                background: '#0f172a',
+                color: '#e2e8f0',
+                padding: '12px',
+                borderRadius: '6px',
+                overflow: 'auto',
+                maxHeight: '55vh',
+                margin: 0,
+              }}
+            >
+              {manifestModal.json}
+            </pre>
+          </div>
+        </div>
+      )}
+      {testResults && (
+        <div className="modal-backdrop" onClick={() => setTestResults(null)}>
+          <div className="modal-content card stack" onClick={(e) => e.stopPropagation()}>
+            <div className="row between gap">
+              <strong>Integrity Validation Tests ({testResults.barcode})</strong>
+              <button
+                type="button"
+                className="btn secondary small"
+                onClick={() => setTestResults(null)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="photo-status-list">
+              {testResults.items.map((t, i) => (
+                <div key={i} className="status-row">
+                  <div className="photo-info">
+                    <strong>{t.scenario}</strong>
+                    <div className="small-text muted">
+                      Expected: {t.expected} • Actual: {t.actual}
+                    </div>
+                    <div className="small-text">{t.detail}</div>
+                  </div>
+                  <span className={`pill ${t.passed ? 'confirmed' : 'failed'}`}>
+                    {t.passed ? 'OK' : 'ERR'}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

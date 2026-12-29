@@ -106,6 +106,8 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
     onProceedToCapture({
       ...foundProduct,
       netWt: `${netWtValue.trim()}${netWtUnit}`,
+      lookupSource: 'OFFLINE',
+      lookupOutcome: 'EXISTING_PRODUCT',
     });
   };
 
@@ -123,6 +125,8 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
       name: 'Shan',
       description: manualDescription.trim(),
       netWt: `${netWtValue.trim()}${netWtUnit}`,
+      lookupSource: 'NOT_LOOKED_UP',
+      lookupOutcome: null,
     });
   };
 
@@ -175,15 +179,30 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
       </div>
 
       {duplicateRecord && (
-        <div className="card alert success stack">
+        <div className={`card alert ${duplicateRecord.isDraft ? 'warning' : 'success'} stack`}>
           <div className="row between wrap gap">
-            <strong>Already Captured &amp; Submitted</strong>
-            <span className="pill confirmed">RECORDED</span>
+            <strong>
+              {duplicateRecord.isDraft ? 'Saved as Draft' : 'Already Captured & Submitted'}
+            </strong>
+            <span className={`pill ${duplicateRecord.isDraft ? 'pending' : 'confirmed'}`}>
+              {duplicateRecord.isDraft
+                ? `DRAFT (${Object.keys(duplicateRecord.photos).length}/6)`
+                : 'RECORDED'}
+            </span>
           </div>
 
           <div>
-            Barcode <code>{duplicateRecord.barcode}</code> has already been captured and
-            submitted for evaluation on this device. No new capture is required.
+            {duplicateRecord.isDraft ? (
+              <>
+                Barcode <code>{duplicateRecord.barcode}</code> is saved as a draft on this device.
+                Resume it to finish capturing all 6 photos.
+              </>
+            ) : (
+              <>
+                Barcode <code>{duplicateRecord.barcode}</code> has already been captured and
+                submitted for evaluation on this device. No new capture is required.
+              </>
+            )}
           </div>
 
           <div className="details-grid">
@@ -191,18 +210,37 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
             <div><span className="muted">Name:</span> {duplicateRecord.name}</div>
             <div><span className="muted">Description:</span> {duplicateRecord.description}</div>
             <div><span className="muted">Net Wt.:</span> {duplicateRecord.netWt}</div>
-            <div>
-              <span className="muted">Sync:</span> {getConfirmedCount(duplicateRecord)} / 6 confirmed
-            </div>
+            {!duplicateRecord.isDraft && (
+              <div>
+                <span className="muted">Sync:</span> {getConfirmedCount(duplicateRecord)} / 6 confirmed
+              </div>
+            )}
           </div>
 
           <div className="row gap">
             <button type="button" className="btn secondary" onClick={() => resetLookupState(true)}>
               Scan Next Barcode
             </button>
-            <button type="button" className="btn primary" onClick={onViewHistory}>
-              View in Capture History
-            </button>
+            {duplicateRecord.isDraft ? (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() =>
+                  onProceedToCapture({
+                    barcode: duplicateRecord.barcode,
+                    name: duplicateRecord.name,
+                    description: duplicateRecord.description,
+                    netWt: duplicateRecord.netWt,
+                  })
+                }
+              >
+                Resume Draft
+              </button>
+            ) : (
+              <button type="button" className="btn primary" onClick={onViewHistory}>
+                View in Capture History
+              </button>
+            )}
           </div>
         </div>
       )}

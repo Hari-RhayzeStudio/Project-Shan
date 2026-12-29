@@ -115,8 +115,14 @@ export const App: React.FC = () => {
             }}
           />
         )}
-
-        {view === 'history' && <CaptureHistory />}
+        {view === 'history' && (
+          <CaptureHistory
+            onResumeDraft={(product) => {
+              setActiveProduct(product);
+              setView('capture');
+            }}
+          />
+        )}
       </main>
     </div>
   );
