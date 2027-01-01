@@ -251,7 +251,7 @@ export const CaptureHistory: React.FC<CaptureHistoryProps> = ({ onResumeDraft })
           const photos = Object.values(rec.photos);
           const isDraft = !!rec.isDraft;
           const confirmedCount = photos.filter((p) => p.status === 'confirmed').length;
-          const failedCount = photos.filter((p) => p.status === 'failed').length;
+          // const failedCount = photos.filter((p) => p.status === 'failed').length;
           const isComplete =
             !isDraft &&
             (rec.submissionStatus === 'ACKNOWLEDGED' ||
