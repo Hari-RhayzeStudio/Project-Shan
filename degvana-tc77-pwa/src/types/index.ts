@@ -63,6 +63,7 @@ export interface CaptureRecord {
   receiptId?: string;
   acknowledgedAt?: string;
   submissionError?: string;
+  retryCount?: number;
   photos: Record<string, PhotoSlotState>;
 }
 
@@ -107,7 +108,8 @@ export interface ManifestValidationResult {
 }
 
 export type CaptureSubmissionStatus =
-  | 'PENDING'
+  | 'LOCAL_DRAFT'
+  | 'QUEUED'
   | 'SUBMITTING'
   | 'ACKNOWLEDGED'
-  | 'FAILED';
+  | 'ACTION_REQUIRED';

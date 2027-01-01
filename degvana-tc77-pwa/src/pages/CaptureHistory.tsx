@@ -10,6 +10,10 @@ import {
   type IntegrityTestResult,
 } from '../services/integrityTestRunner';
 import {
+  runIdempotencyTestSuite,
+  type IdempotencyTestResult,
+} from '../services/idempotencyTestRunner';
+import {
   buildCaptureManifest,
   validateCaptureManifestAndFiles,
 } from '../services/manifestService';
@@ -41,6 +45,16 @@ export const CaptureHistory: React.FC<CaptureHistoryProps> = ({ onResumeDraft })
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [previewError, setPreviewError] = useState('');
   const [manifestModal, setManifestModal] = useState<ManifestModalState | null>(null);
+
+  const [idempotencyResults, setIdempotencyResults] = useState<{
+    barcode: string;
+    items: IdempotencyTestResult[];
+  } | null>(null);
+
+  const handleRunIdempotencyTests = async (rec: CaptureRecord) => {
+    const items = await runIdempotencyTestSuite(rec);
+    setIdempotencyResults({ barcode: rec.barcode, items });
+  };
 
   const loadRecords = async () => {
     const all = await getAllCaptures();
@@ -277,18 +291,20 @@ export const CaptureHistory: React.FC<CaptureHistoryProps> = ({ onResumeDraft })
                     ? 'pending'
                     : isComplete
                       ? 'confirmed'
-                      : failedCount > 0
+                      : rec.submissionStatus === 'ACTION_REQUIRED'
                         ? 'failed'
                         : 'pending'
                     }`}
                 >
                   {isDraft
-                    ? `DRAFT (${photos.length}/6)`
+                    ? `LOCAL_DRAFT (${photos.length}/6)`
                     : isComplete
-                      ? 'ACKNOWLEDGED (7/7 PARTS)'
-                      : failedCount > 0 || rec.submissionStatus === 'FAILED'
-                        ? 'SUBMISSION FAILED'
-                        : 'PENDING'}
+                      ? 'ACKNOWLEDGED'
+                      : rec.submissionStatus === 'SUBMITTING'
+                        ? 'SUBMITTING...'
+                        : rec.submissionStatus === 'ACTION_REQUIRED'
+                          ? 'ACTION_REQUIRED'
+                          : 'QUEUED'}
                 </span>
               </div>
 
@@ -321,6 +337,13 @@ export const CaptureHistory: React.FC<CaptureHistoryProps> = ({ onResumeDraft })
                     onClick={() => void handleRunIntegrityTests(rec)}
                   >
                     Test Integrity
+                  </button>
+                  <button
+                    type="button"
+                    className="btn secondary small"
+                    onClick={() => void handleRunIdempotencyTests(rec)}
+                  >
+                    Test Idempotency
                   </button>
                   <button
                     type="button"
@@ -492,6 +515,39 @@ export const CaptureHistory: React.FC<CaptureHistoryProps> = ({ onResumeDraft })
                 <div key={i} className="status-row">
                   <div className="photo-info">
                     <strong>{t.scenario}</strong>
+                    <div className="small-text muted">
+                      Expected: {t.expected} • Actual: {t.actual}
+                    </div>
+                    <div className="small-text">{t.detail}</div>
+                  </div>
+                  <span className={`pill ${t.passed ? 'confirmed' : 'failed'}`}>
+                    {t.passed ? 'OK' : 'ERR'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {idempotencyResults && (
+        <div className="modal-backdrop" onClick={() => setIdempotencyResults(null)}>
+          <div className="modal-content card stack" onClick={(e) => e.stopPropagation()}>
+            <div className="row between gap">
+              <strong>Idempotency & Retry Tests ({idempotencyResults.barcode})</strong>
+              <button
+                type="button"
+                className="btn secondary small"
+                onClick={() => setIdempotencyResults(null)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="photo-status-list">
+              {idempotencyResults.items.map((t, i) => (
+                <div key={i} className="status-row">
+                  <div className="photo-info">
+                    <strong>{t.test}</strong>
                     <div className="small-text muted">
                       Expected: {t.expected} • Actual: {t.actual}
                     </div>
