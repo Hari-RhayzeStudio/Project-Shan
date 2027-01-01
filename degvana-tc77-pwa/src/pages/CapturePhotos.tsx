@@ -14,6 +14,7 @@ import {
   makePhotoKey,
   saveCaptureWithPhotos,
 } from '../services/localDatabase';
+import { buildCaptureManifest } from '../services/manifestService';
 import { syncCapture } from '../services/syncService';
 import type {
   CaptureRecord,
@@ -21,7 +22,6 @@ import type {
   ProductCatalogItem,
   StoredPhotoBlob,
 } from '../types';
-import { buildCaptureManifest } from '../services/manifestService';
 
 interface CapturedSlotItem extends CapturedImage {
   photoId: string;
@@ -148,19 +148,19 @@ export const CapturePhotos: React.FC<CapturePhotosProps> = ({
         );
 
         photosMeta[slot.slotId] = {
-  photoId: item.photoId,
-  slotId: slot.slotId,
-  view: slot.view, // Approved uppercase Contract V1 enum
-  label: slot.label,
-  fileName: standardizedFileName,
-  mimeType: item.file.type || 'image/jpeg',
-  fileSize: item.file.size,
-  sha256: item.sha256,
-  capturedAt: item.capturedAt,
-  status: 'pending',
-  localBlobDeleted: false,
-  updatedAt: now,
-};
+          photoId: item.photoId,
+          slotId: slot.slotId,
+          view: slot.view, // Approved uppercase Contract V1 enum
+          label: slot.label,
+          fileName: standardizedFileName,
+          mimeType: item.file.type || 'image/jpeg',
+          fileSize: item.file.size,
+          sha256: item.sha256,
+          capturedAt: item.capturedAt,
+          status: 'pending',
+          localBlobDeleted: false,
+          updatedAt: now,
+        };
 
         photoBlobs.push({
           id: makePhotoKey(product.barcode, slot.slotId),
@@ -173,25 +173,26 @@ export const CapturePhotos: React.FC<CapturePhotosProps> = ({
       }
 
       const record: CaptureRecord = {
-  captureId: captureIdRef.current,
-  barcode: product.barcode,
-  operatorId,
-  name: product.name,
-  description: product.description,
-  netWt: product.netWt,
-  lookupSource: product.lookupSource ?? 'NOT_LOOKED_UP',
-  lookupOutcome: product.lookupOutcome ?? null,
-  createdAt: now,
-  isDraft: asDraft,
-  photos: photosMeta,
-};
+        captureId: captureIdRef.current,
+        barcode: product.barcode,
+        operatorId,
+        name: product.name,
+        description: product.description,
+        netWt: product.netWt,
+        lookupSource: product.lookupSource ?? 'NOT_LOOKED_UP',
+        lookupOutcome: product.lookupOutcome ?? null,
+        createdAt: now,
+        isDraft: asDraft,
+        submissionStatus: asDraft ? 'LOCAL_DRAFT' : 'QUEUED',
+        photos: photosMeta,
+      };
 
-// Freeze the manifest on final submit so retries always reuse the exact same payload
-if (!asDraft) {
-  record.manifest = buildCaptureManifest(record);
-}
+      // Freeze the manifest on final submit so retries always reuse the exact same payload
+      if (!asDraft) {
+        record.manifest = buildCaptureManifest(record);
+      }
 
-await saveCaptureWithPhotos(record, photoBlobs);
+      await saveCaptureWithPhotos(record, photoBlobs);
 
       if (!asDraft) {
         void syncCapture(record.barcode);
@@ -230,12 +231,12 @@ await saveCaptureWithPhotos(record, photoBlobs);
           const isHashing = hashingSlot === slot.slotId;
           const previewFileName = item
             ? buildPhotoFileName(
-              product.name,
-              product.description,
-              slot.fileKey,
-              item.file.name,
-              item.file.type
-            )
+                product.name,
+                product.description,
+                slot.fileKey,
+                item.file.name,
+                item.file.type
+              )
             : '';
 
           return (
@@ -262,7 +263,7 @@ await saveCaptureWithPhotos(record, photoBlobs);
                 {isHashing ? 'Hashing...' : item ? 'Retake' : 'Capture'}
                 <input
                   type="file"
-                  accept="image/jpeg,image/png,image/*"
+                  accept="image/jpeg,image/png"
                   capture="environment"
                   hidden
                   disabled={!!hashingSlot || saving}

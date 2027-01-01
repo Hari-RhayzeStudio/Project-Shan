@@ -4,7 +4,6 @@ import { getPhotoBlob } from './localDatabase';
 import { buildCaptureManifest, buildMultipartPayload } from './manifestService';
 import {
   clearMockServerReceipt,
-  reloadMockServerMemory,
   ShanApiError,
   shanApiMock,
 } from './shanApi.mock';
@@ -96,7 +95,6 @@ export async function runIdempotencyTestSuite(
 
     // 3. Retry after page reload -> Same receipt
     try {
-      reloadMockServerMemory(); // Wipes in-memory Map and reloads from localStorage
       const form = buildMultipartPayload(baseManifest, baseFileParts);
       const receipt = await shanApiMock.submitCaptureMultipart(form, {
         forceOutcome: 'NONE',

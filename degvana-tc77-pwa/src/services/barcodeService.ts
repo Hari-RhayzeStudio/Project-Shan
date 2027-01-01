@@ -1,4 +1,6 @@
 import type { CatalogEntry } from '../types';
+import { isValidGs1CheckDigit } from './manifestService';
+
 
 const PROJECT_SHAN_CATALOG: Record<string, CatalogEntry> = {
   "788821004208": { barcode: "788821004208", name: "Shan", description: "BERYANI RICE" },
@@ -93,6 +95,36 @@ const PROJECT_SHAN_CATALOG: Record<string, CatalogEntry> = {
   "788821038029": { barcode: "788821038029", name: "Shan", description: "PUNJABI YAKHNI PILAU" },
 };
 
+export function lookupLocalCatalog(barcode: string): CatalogEntry | null {
+  return PROJECT_SHAN_CATALOG[barcode.trim()] ?? null;
+}
+
+export function buildPhotoFileName(
+  name: string,
+  description: string,
+  fileKey: string,
+  originalName: string,
+  mimeType: string
+): string {
+  const clean = (s: string) =>
+    s
+      .trim()
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+  const extFromName = originalName.includes('.')
+    ? originalName.split('.').pop()?.toLowerCase()
+    : '';
+  const ext =
+    extFromName === 'png' || mimeType === 'image/png'
+      ? 'png'
+      : extFromName === 'jpeg'
+        ? 'jpeg'
+        : 'jpg';
+
+  return `${clean(name)}_${clean(description)}_${fileKey}.${ext}`;
+}
+
 export interface BarcodeValidationResult {
   valid: boolean;
   normalized: string;
@@ -100,53 +132,36 @@ export interface BarcodeValidationResult {
 }
 
 export function validateBarcode(rawInput: string): BarcodeValidationResult {
-  const normalized = String(rawInput).trim();
+  const trimmed = rawInput.trim();
 
-  if (!normalized) {
-    return { valid: false, normalized: '', error: 'Barcode cannot be empty.' };
+  if (!trimmed) {
+    return { valid: false, normalized: '', error: 'Please scan or enter a barcode.' };
   }
 
-  if (normalized.length < 4 || normalized.length > 64) {
+  // Reject non-digits instead of silently stripping them
+  if (!/^\d+$/.test(trimmed)) {
     return {
       valid: false,
-      normalized,
-      error: 'Barcode must be between 4 and 64 characters.',
+      normalized: trimmed,
+      error: 'Barcode must contain digits only (no letters or symbols).',
     };
   }
 
-  if (!/^[A-Za-z0-9\-_./]+$/.test(normalized)) {
+  if (![8, 12, 13, 14].includes(trimmed.length)) {
     return {
       valid: false,
-      normalized,
-      error: 'Barcode contains unsupported characters.',
+      normalized: trimmed,
+      error: `Invalid GTIN length (${trimmed.length} digits). Must be 8, 12, 13, or 14 digits.`,
     };
   }
 
-  return { valid: true, normalized };
-}
+  if (!isValidGs1CheckDigit(trimmed)) {
+    return {
+      valid: false,
+      normalized: trimmed,
+      error: 'Invalid GS1 Modulo-10 check digit. Check the label and rescan.',
+    };
+  }
 
-export function lookupLocalCatalog(barcode: string): CatalogEntry | null {
-  return PROJECT_SHAN_CATALOG[barcode] ?? null;
-}
-
-export function buildPhotoFileName(
-  name: string,
-  description: string,
-  fileKey: string,
-  originalFileName: string,
-  mimeType: string
-): string {
-  const safeBase =
-    `${name}_${description}`
-      .trim()
-      .replace(/[^A-Za-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '') || 'product';
-
-  const extFromName = originalFileName.includes('.')
-    ? originalFileName.split('.').pop()?.toLowerCase()
-    : '';
-  const extFromMime = mimeType.split('/')[1]?.toLowerCase().replace('jpeg', 'jpg');
-  const ext = extFromName || extFromMime || 'jpg';
-
-  return `${safeBase}_${fileKey}.${ext}`;
+  return { valid: true, normalized: trimmed };
 }

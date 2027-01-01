@@ -133,12 +133,60 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
   const getConfirmedCount = (record: CaptureRecord) =>
     Object.values(record.photos).filter((p) => p.status === 'confirmed').length;
 
+  const getDuplicateMeta = (rec: CaptureRecord) => {
+    if (rec.isDraft || rec.submissionStatus === 'LOCAL_DRAFT') {
+      return {
+        alertClass: 'warning',
+        title: 'Saved as Local Draft',
+        pillClass: 'pending',
+        pillText: `LOCAL_DRAFT (${Object.keys(rec.photos).length}/6)`,
+        body: `Barcode ${rec.barcode} is saved as a local draft on this device. Resume it to finish capturing all 6 photos.`,
+      };
+    }
+    if (rec.submissionStatus === 'ACKNOWLEDGED') {
+      return {
+        alertClass: 'success',
+        title: 'Captured & Acknowledged (SIMULATED)',
+        pillClass: 'confirmed',
+        pillText: 'ACKNOWLEDGED',
+        body: `Barcode ${rec.barcode} was acknowledged by the simulated endpoint (SIMULATED Receipt: ${rec.receiptId ?? 'N/A'}).`,
+      };
+    }
+    if (rec.submissionStatus === 'ACTION_REQUIRED') {
+      return {
+        alertClass: 'error',
+        title: 'Saved Locally — Action Required (422)',
+        pillClass: 'failed',
+        pillText: 'ACTION_REQUIRED',
+        body: `Barcode ${rec.barcode} failed validation and requires operator action in Capture History.`,
+      };
+    }
+    if (rec.submissionStatus === 'CONFLICT') {
+      return {
+        alertClass: 'error',
+        title: 'Saved Locally — Capture Conflict (409)',
+        pillClass: 'failed',
+        pillText: 'CONFLICT',
+        body: `Barcode ${rec.barcode} encountered a 409 conflict. Automatic retries are stopped.`,
+      };
+    }
+    return {
+      alertClass: 'warning',
+      title: 'Saved Locally — Pending Submission',
+      pillClass: 'pending',
+      pillText: rec.submissionStatus === 'SUBMITTING' ? 'SUBMITTING...' : 'QUEUED',
+      body: `Barcode ${rec.barcode} is saved locally on this device and queued for submission. It has not been acknowledged yet.`,
+    };
+  };
+
+  const duplicateMeta = duplicateRecord ? getDuplicateMeta(duplicateRecord) : null;
+
   return (
     <div className="stack">
       <div className="card stack">
         <h2>Scan or Enter Barcode</h2>
         <p className="muted">
-          Use the TC77 hardware scanner (DataWedge) or type a barcode string manually (e.g.{' '}
+          Use the TC77 hardware scanner (DataWedge) or type a valid GS1 GTIN manually (e.g.{' '}
           <code>788821069016</code>).
         </p>
 
@@ -178,32 +226,16 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
         {error && <div className="alert error">{error}</div>}
       </div>
 
-      {duplicateRecord && (
-        <div className={`card alert ${duplicateRecord.isDraft ? 'warning' : 'success'} stack`}>
+      {duplicateRecord && duplicateMeta && (
+        <div className={`card alert ${duplicateMeta.alertClass} stack`}>
           <div className="row between wrap gap">
-            <strong>
-              {duplicateRecord.isDraft ? 'Saved as Draft' : 'Already Captured & Submitted'}
-            </strong>
-            <span className={`pill ${duplicateRecord.isDraft ? 'pending' : 'confirmed'}`}>
-              {duplicateRecord.isDraft
-                ? `DRAFT (${Object.keys(duplicateRecord.photos).length}/6)`
-                : 'RECORDED'}
+            <strong>{duplicateMeta.title}</strong>
+            <span className={`pill ${duplicateMeta.pillClass}`}>
+              {duplicateMeta.pillText}
             </span>
           </div>
 
-          <div>
-            {duplicateRecord.isDraft ? (
-              <>
-                Barcode <code>{duplicateRecord.barcode}</code> is saved as a draft on this device.
-                Resume it to finish capturing all 6 photos.
-              </>
-            ) : (
-              <>
-                Barcode <code>{duplicateRecord.barcode}</code> has already been captured and
-                submitted for evaluation on this device. No new capture is required.
-              </>
-            )}
-          </div>
+          <div>{duplicateMeta.body}</div>
 
           <div className="details-grid">
             <div><span className="muted">Barcode:</span> <code>{duplicateRecord.barcode}</code></div>
@@ -231,6 +263,8 @@ export const ScanBarcode: React.FC<ScanBarcodeProps> = ({
                     name: duplicateRecord.name,
                     description: duplicateRecord.description,
                     netWt: duplicateRecord.netWt,
+                    lookupSource: duplicateRecord.lookupSource,
+                    lookupOutcome: duplicateRecord.lookupOutcome,
                   })
                 }
               >

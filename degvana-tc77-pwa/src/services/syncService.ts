@@ -14,7 +14,34 @@ import { ShanApiError, shanApiMock } from './shanApi.mock';
 
 const activeBarcodes = new Set<string>();
 export const MAX_503_ATTEMPTS = 3;
-const BASE_BACKOFF_MS = 350;
+const BASE_BACKOFF_MS = 400;
+
+/**
+ * Recovers any capture left in SUBMITTING state if the app closed or crashed mid-upload.
+ * Call this on app startup and before syncAllPending().
+ */
+export async function recoverInterruptedSubmissions(): Promise<number> {
+  const records = await getAllCaptures();
+  let recovered = 0;
+
+  for (const record of records) {
+    if (!record.isDraft && record.submissionStatus === 'SUBMITTING') {
+      record.submissionStatus = 'QUEUED';
+      record.submissionError = 'Previous submission was interrupted. Returned to QUEUED.';
+      const now = new Date().toISOString();
+      for (const slot of Object.values(record.photos)) {
+        if (slot.status === 'uploading') {
+          slot.status = 'pending';
+          slot.updatedAt = now;
+        }
+      }
+      await updateCaptureRecord(record);
+      recovered++;
+    }
+  }
+
+  return recovered;
+}
 
 export async function syncCapture(
   barcode: string,
@@ -27,13 +54,20 @@ export async function syncCapture(
     const record = await getCaptureByBarcode(barcode);
     if (!record || record.isDraft) return record;
 
-    // Already acknowledged — sync UI state and exit
     if (record.submissionStatus === 'ACKNOWLEDGED') {
       onProgress?.({ ...record });
       return record;
     }
 
-    // 1. Read frozen manifest + all 6 original Blobs from IndexedDB
+    // Device offline -> keep QUEUED without failing
+    if (!navigator.onLine) {
+      record.submissionStatus = 'QUEUED';
+      record.submissionError = 'Device is offline. Capture remains QUEUED.';
+      await updateCaptureRecord(record);
+      onProgress?.({ ...record });
+      return record;
+    }
+
     const manifest = record.manifest ?? buildCaptureManifest(record);
     const fileParts = new Map<string, Blob>();
 
@@ -44,7 +78,7 @@ export async function syncCapture(
       }
     }
 
-    // 2. Client-side validation (422 equivalent -> ACTION_REQUIRED)
+    // Client-side validation (422 -> ACTION_REQUIRED)
     const validation = await validateCaptureManifestAndFiles(manifest, fileParts);
     if (!validation.valid) {
       const errMsg = `Validation failed (422): ${validation.errors[0]}`;
@@ -61,7 +95,7 @@ export async function syncCapture(
       return record;
     }
 
-    // 3. Transition QUEUED -> SUBMITTING
+    // Transition QUEUED -> SUBMITTING
     const startNow = new Date().toISOString();
     record.submissionStatus = 'SUBMITTING';
     record.submissionError = undefined;
@@ -73,10 +107,9 @@ export async function syncCapture(
     await updateCaptureRecord(record);
     onProgress?.({ ...record });
 
-    // 4. Build 7-part FormData (1 'capture' JSON + 6 'photo_{photo_id}' Blobs)
     const formData = buildMultipartPayload(manifest, fileParts);
 
-    // 5. Submit with bounded retry for 503 Service Unavailable
+    // Submit with bounded exponential backoff for 503
     let lastError: unknown;
     for (let attempt = 1; attempt <= MAX_503_ATTEMPTS; attempt++) {
       try {
@@ -89,7 +122,6 @@ export async function syncCapture(
           record.submissionError = undefined;
           record.retryCount = attempt - 1;
 
-          // Original photos are intentionally retained after acknowledgement
           for (const slot of Object.values(record.photos)) {
             slot.status = 'confirmed';
             slot.receiptId = receipt.receiptId;
@@ -103,23 +135,29 @@ export async function syncCapture(
         }
       } catch (err) {
         lastError = err;
-
-        // Only retry automatically on 503 (Server Unavailable)
         if (err instanceof ShanApiError && err.code === 503 && attempt < MAX_503_ATTEMPTS) {
           record.retryCount = attempt;
-          await new Promise((resolve) => setTimeout(resolve, BASE_BACKOFF_MS * attempt));
+          const delayMs = BASE_BACKOFF_MS * Math.pow(2, attempt - 1); // 400ms, 800ms
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
-
         break;
       }
     }
 
-    // 6. Classify final failure and preserve all local files
+    // Classify failure and preserve all local files
     const failNow = new Date().toISOString();
     const errMsg = lastError instanceof Error ? lastError.message : 'Multipart submission failed.';
 
-    if (lastError instanceof ShanApiError && (lastError.code === 422 || lastError.code === 409)) {
+    if (lastError instanceof ShanApiError && lastError.code === 409) {
+      record.submissionStatus = 'CONFLICT';
+      record.submissionError = errMsg;
+      for (const slot of Object.values(record.photos)) {
+        slot.status = 'failed';
+        slot.errorMessage = errMsg;
+        slot.updatedAt = failNow;
+      }
+    } else if (lastError instanceof ShanApiError && lastError.code === 422) {
       record.submissionStatus = 'ACTION_REQUIRED';
       record.submissionError = errMsg;
       for (const slot of Object.values(record.photos)) {
@@ -128,7 +166,7 @@ export async function syncCapture(
         slot.updatedAt = failNow;
       }
     } else {
-      // Network failure or 503 retries exhausted -> return safely to QUEUED
+      // Network interruption or 503 limit reached -> return to QUEUED
       record.submissionStatus = 'QUEUED';
       record.submissionError =
         lastError instanceof ShanApiError && lastError.code === 503
@@ -152,15 +190,17 @@ export async function syncCapture(
 export async function syncAllPending(
   onProgress?: (updated: CaptureRecord) => void
 ): Promise<void> {
+  await recoverInterruptedSubmissions();
   if (!navigator.onLine) return;
-  const records = await getAllCaptures();
 
+  const records = await getAllCaptures();
   for (const record of records) {
     if (record.isDraft) continue;
-    // Skip ACKNOWLEDGED and ACTION_REQUIRED (validation errors need operator fix)
+    // Skip ACKNOWLEDGED, ACTION_REQUIRED (422), and CONFLICT (409)
     if (
       record.submissionStatus !== 'ACKNOWLEDGED' &&
-      record.submissionStatus !== 'ACTION_REQUIRED'
+      record.submissionStatus !== 'ACTION_REQUIRED' &&
+      record.submissionStatus !== 'CONFLICT'
     ) {
       await syncCapture(record.barcode, onProgress);
     }

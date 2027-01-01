@@ -3,6 +3,7 @@ import { validateCaptureManifestAndFiles } from './manifestService';
 
 export interface ShanCaptureReceiptResponse {
   acknowledged: boolean;
+  simulated: true;
   status: 'ACKNOWLEDGED';
   receiptId: string;
   captureId: string;
@@ -35,47 +36,17 @@ export interface ShanApiClient {
   ): Promise<ShanCaptureReceiptResponse>;
 }
 
-const STORAGE_KEY = 'shan_mock_accepted_captures_v1';
-
 interface StoredAcceptedCapture {
+  captureId: string;
   fingerprint: string;
   receipt: ShanCaptureReceiptResponse;
 }
 
+const MOCK_DB_NAME = 'shan-mock-server-db';
+const MOCK_DB_VERSION = 1;
+const RECEIPTS_STORE = 'accepted_captures';
+
 let simulatedFailureRate = 0.25;
-
-// Load persisted receipts from localStorage so retries after page reload return the same receipt
-function loadPersistedReceipts(): Map<string, StoredAcceptedCapture> {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return new Map();
-    const parsed = JSON.parse(raw) as Record<string, StoredAcceptedCapture>;
-    return new Map(Object.entries(parsed));
-  } catch {
-    return new Map();
-  }
-}
-
-function savePersistedReceipts(map: Map<string, StoredAcceptedCapture>): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(map)));
-  } catch {
-    // Ignore storage quota errors in mock
-  }
-}
-
-let acceptedCaptures = loadPersistedReceipts();
-
-/** Simulates a full page reload by discarding in-memory state and re-reading localStorage. */
-export function reloadMockServerMemory(): void {
-  acceptedCaptures = loadPersistedReceipts();
-}
-
-/** Removes a single synthetic test capture from the mock server store. */
-export function clearMockServerReceipt(captureId: string): void {
-  acceptedCaptures.delete(captureId);
-  savePersistedReceipts(acceptedCaptures);
-}
 
 export function setSimulatedFailureRate(rate: number): void {
   simulatedFailureRate = Math.max(0, Math.min(1, rate));
@@ -85,11 +56,80 @@ export function getSimulatedFailureRate(): number {
   return simulatedFailureRate;
 }
 
+function openMockServerDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(MOCK_DB_NAME, MOCK_DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(RECEIPTS_STORE)) {
+        db.createObjectStore(RECEIPTS_STORE, { keyPath: 'captureId' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function getStoredReceipt(captureId: string): Promise<StoredAcceptedCapture | undefined> {
+  const db = await openMockServerDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(RECEIPTS_STORE, 'readonly');
+    const req = tx.objectStore(RECEIPTS_STORE).get(captureId);
+    req.onsuccess = () => resolve(req.result as StoredAcceptedCapture | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveStoredReceipt(entry: StoredAcceptedCapture): Promise<void> {
+  const db = await openMockServerDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(RECEIPTS_STORE, 'readwrite');
+    tx.objectStore(RECEIPTS_STORE).put(entry);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function clearMockServerReceipt(captureId: string): Promise<void> {
+  const db = await openMockServerDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(RECEIPTS_STORE, 'readwrite');
+    tx.objectStore(RECEIPTS_STORE).delete(captureId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/**
+ * Accounts for all immutable Contract V1 manifest fields:
+ * capture_id, created_at, barcode_raw, gtin_normalized, lookup_context,
+ * and every photo's id, filename, media_type, byte_count, sha256, captured_at, and view.
+ */
 function buildCaptureFingerprint(manifest: CaptureManifest): string {
   const sortedPhotos = [...manifest.photos]
     .sort((a, b) => a.photo_id.localeCompare(b.photo_id))
-    .map((p) => `${p.photo_id}:${p.sha256}:${p.byte_count}:${p.view}`);
-  return `${manifest.capture_id}|${manifest.gtin_normalized}|${sortedPhotos.join('|')}`;
+    .map((p) => ({
+      photo_id: p.photo_id,
+      original_filename: p.original_filename,
+      media_type: p.media_type,
+      byte_count: p.byte_count,
+      sha256: p.sha256,
+      captured_at: p.captured_at,
+      view: p.view,
+    }));
+
+  return JSON.stringify({
+    capture_id: manifest.capture_id,
+    created_at: manifest.created_at,
+    barcode_raw: manifest.barcode_raw,
+    gtin_normalized: manifest.gtin_normalized,
+    lookup_context: {
+      source: manifest.lookup_context?.source ?? null,
+      outcome: manifest.lookup_context?.outcome ?? null,
+      snapshot_version: manifest.lookup_context?.snapshot_version ?? null,
+    },
+    photos: sortedPhotos,
+  });
 }
 
 export const shanApiMock: ShanApiClient = {
@@ -101,7 +141,6 @@ export const shanApiMock: ShanApiClient = {
       throw new ShanApiError('NETWORK', 'Network connection lost. Capture returned to QUEUED.');
     }
 
-    // 1. Inspect all multipart FormData entries (expecting 1 'capture' + 6 'photo_{photo_id}')
     const entries = Array.from(formData.entries());
     const partCount = entries.length;
 
@@ -112,35 +151,27 @@ export const shanApiMock: ShanApiClient = {
 
     let manifest: CaptureManifest;
     try {
-      const rawJson = await captureEntry.text();
-      manifest = JSON.parse(rawJson) as CaptureManifest;
+      manifest = JSON.parse(await captureEntry.text()) as CaptureManifest;
     } catch {
       throw new ShanApiError(400, '400 Bad Request: "capture" part is not valid JSON.');
     }
 
-    // 2. Extract all photo_{photo_id} file parts
     const fileParts = new Map<string, Blob>();
     for (const [fieldName, value] of entries) {
       if (fieldName === 'capture') continue;
-
       if (!fieldName.startsWith('photo_')) {
-        throw new ShanApiError(
-          400,
-          `400 Bad Request: Unexpected multipart field "${fieldName}". Expected "photo_{photo_id}".`
-        );
+        throw new ShanApiError(400, `400 Bad Request: Unexpected part "${fieldName}".`);
       }
       if (!(value instanceof Blob)) {
-        throw new ShanApiError(400, `400 Bad Request: Part "${fieldName}" must be a binary image Blob.`);
+        throw new ShanApiError(400, `400 Bad Request: Part "${fieldName}" must be a Blob.`);
       }
-
       const photoId = fieldName.slice('photo_'.length);
       if (fileParts.has(photoId)) {
-        throw new ShanApiError(400, `400 Bad Request: Duplicate multipart file part "${fieldName}".`);
+        throw new ShanApiError(400, `400 Bad Request: Duplicate part "${fieldName}".`);
       }
       fileParts.set(photoId, value);
     }
 
-    // 3. Enforce exact 7-part bundle (1 capture JSON + 6 original photos)
     if (manifest.photos.length !== 6 || fileParts.size !== 6 || partCount !== 7) {
       throw new ShanApiError(
         422,
@@ -148,26 +179,24 @@ export const shanApiMock: ShanApiClient = {
       );
     }
 
-    // 4. Server-side validation: manifest schema + exact 1-to-1 Blob size, MIME, and SHA-256
     const validation = await validateCaptureManifestAndFiles(manifest, fileParts);
     if (!validation.valid) {
       throw new ShanApiError(422, `422 Unprocessable Entity: ${validation.errors[0]}`);
     }
 
-    // 5. Persistent Idempotency & 409 Conflict check
+    // Persistent IndexedDB Idempotency & 409 Conflict check
     const fingerprint = buildCaptureFingerprint(manifest);
-    const existing = acceptedCaptures.get(manifest.capture_id);
+    const existing = await getStoredReceipt(manifest.capture_id);
     if (existing) {
       if (existing.fingerprint !== fingerprint) {
         throw new ShanApiError(
           409,
-          `409 Conflict: capture_id ${manifest.capture_id} was already accepted with different photo content.`
+          `409 Conflict: capture_id ${manifest.capture_id} was already accepted with different content.`
         );
       }
       return { ...existing.receipt, idempotentReplay: true };
     }
 
-    // Simulate network latency
     if (!options?.skipDelay) {
       await new Promise((resolve) => setTimeout(resolve, 400 + Math.random() * 300));
     }
@@ -178,14 +207,15 @@ export const shanApiMock: ShanApiClient = {
     ) {
       throw new ShanApiError(
         503,
-        `503 Service Unavailable: Simulated Shan server unavailable for capture ${manifest.capture_id.slice(0, 8)}`
+        `503 Service Unavailable: Simulated Shan server unavailable for ${manifest.capture_id.slice(0, 8)}`
       );
     }
 
     const receipt: ShanCaptureReceiptResponse = {
       acknowledged: true,
+      simulated: true,
       status: 'ACKNOWLEDGED',
-      receiptId: `SHAN-CAP-${manifest.capture_id.slice(0, 8).toUpperCase()}`,
+      receiptId: `SIMULATED-SHAN-CAP-${manifest.capture_id.slice(0, 8).toUpperCase()}`,
       captureId: manifest.capture_id,
       receivedAt: new Date().toISOString(),
       partCount,
@@ -193,8 +223,11 @@ export const shanApiMock: ShanApiClient = {
       idempotentReplay: false,
     };
 
-    acceptedCaptures.set(manifest.capture_id, { fingerprint, receipt });
-    savePersistedReceipts(acceptedCaptures);
+    await saveStoredReceipt({
+      captureId: manifest.capture_id,
+      fingerprint,
+      receipt,
+    });
 
     return receipt;
   },

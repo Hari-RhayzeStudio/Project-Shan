@@ -112,4 +112,5 @@ export type CaptureSubmissionStatus =
   | 'QUEUED'
   | 'SUBMITTING'
   | 'ACKNOWLEDGED'
-  | 'ACTION_REQUIRED';
+  | 'ACTION_REQUIRED'
+  | 'CONFLICT';
